@@ -95,6 +95,17 @@ Options of `aggregation.full_cluster_pop_overrides` (per panel):
 
 The same pop_id can mean different things in different panels. For example, `unassigned` can be a deliberate catch-all of recipients in one curated panel and an ordinary, mostly `donor_recipient` terminal cluster of `cut_tree` in another.
 
+### Per-merge TVD at full tree resolution
+
+`ibd_pop_tvd.tsv` (`tvd_matrix.py`) holds pairwise TVD only between the clusters of one cut height. Alongside it the default pipeline also writes, per clustering panel, a per-node merge table that gives a real TVD height for **every split in the tree, from the base clusters down to the leaf clusters** — computed by `tvd_tree.py`, which at each internal node takes the TVD between the IBD-sharing palettes of the node's two merging children (palettes accumulate up the tree, so a node's palette is the sum of its children's). Two donor bases are produced:
+
+| Output (under `…/aggregation/tables/`) | Donors | Notes |
+| --- | --- | --- |
+| `<prefix>.ibd_pop_tvd_tree_base.tsv` | base clusters | Reuses the base-height per-sample `ibd_pop` tables (no extra aggregation). A base↔base merge height equals the matching `ibd_pop_tvd.tsv` entry exactly. |
+| `<prefix>.ibd_pop_tvd_tree_leaf.tsv` | leaf clusters | Uses a leaf-resolution aggregation (`make_leaf_agg_panel` → `aggregate_ibd_leaf`, `pop_id` = leaf `cluster_label`) for finer sub-base differences. |
+
+Columns: `cluster_id, cluster_label, parent_cluster_id, cluster_parent_label, cluster_depth, n_members, n_children, child1, child2, merge_tvd, merge_tvd_mono`. `merge_tvd` is empty for terminal (leaf-cluster) nodes, whose children are individuals rather than cluster nodes. TVD heights need not be monotone with the topology, so `merge_tvd_mono` is the height made monotone down the tree (each node capped at its parent, i.e. the running minimum from the root) for direct use as a dendrogram height; join on `cluster_id` for the raw values (`cluster_label` repeats across depths). The tree topology is read from the `cut_height == -1` rows of the panel's `clusters.tsv`; node membership is by sample, so the `pop_id1` column of the `ibd_pop` tables is unused.
+
 ### Colour-map knobs
 
 Used by `make_color_map_mds.R` (`default_color_map` rule) to derive a
