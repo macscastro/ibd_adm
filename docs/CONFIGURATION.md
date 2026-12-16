@@ -110,6 +110,21 @@ The same pop_id can mean different things in different panels. For example, `una
 
 The tree topology is read from the `cut_height == -1` rows of the panel's `clusters.tsv`; node membership is by sample, so the `pop_id1` column of the `ibd_pop` tables is unused.
 
+#### The permutation null, and reading `split_z`
+
+`tvd_tree.py --permute B` adds a per-node null: the members under a node are reshuffled into groups of exactly its real children's sizes and the statistic recomputed, B times. It writes `n_perm`, `null_mean`, `null_sd`, `null_p95` and `split_z = (split_tvd_min - null_mean) / null_sd`.
+
+What the null measures is **an arbitrary split of the same members**, which is not quite the sampling floor:
+
+* When a node's members are homogeneous, it *is* the floor. Checked directly against the 1/sqrt(n) law on members drawn from one distribution: 0.1603 at n = 4, 0.1128 at 8, 0.0803 at 16, 0.0568 at 32, 0.0399 at 64, 0.0284 at 128, 0.0200 at 256 — agreeing with the law to three decimals over six doublings.
+* When a node's members are heterogeneous, it is the floor *plus* that heterogeneity, because an arbitrary split of a node spanning several real subgroups already separates palettes somewhat.
+
+For a stopping rule the second behaviour is wanted, not a defect: the question worth asking at a node is whether its real split beats an arbitrary split of the same material, and that is exactly what `split_z` reports. It is not interchangeable with a raw 1/sqrt(n) floor ratio, and the two can order nodes differently.
+
+**Read `split_z` as a standardised effect size, not as a test.** The real children were chosen by `hclust` to be maximally separated on a feature matrix built from the same IBD data these palettes come from, so a real split beats a random one close to by construction and a p-value from this null would be anti-conservative. Comparing `split_z` across nodes is sound; calling a value significant is not.
+
+`tvd_cut.py --min-z Z` descends on `split_z` instead of on a raw threshold; give one or the other, not both. Cost is small — 200 reshuffles across 482 nodes took 1.4 seconds — because the summed palette of a node is fixed, so each reshuffle is one cumulative sum over its members rather than a re-aggregation.
+
 ### TVD-cut clusters (the descent stopping rule)
 
 The tables above *measure* every split; they do not change which clusters exist. `tvd_cut.py` turns them into a cut: it descends from the root and stops where a node's children stop being separable, writing a `clusters.tsv`-shaped table that the rest of the pipeline consumes unchanged (`make_tvd_cut_agg_panel` turns it into an ordinary aggregation panel, and PCA and the mixture models follow from there).

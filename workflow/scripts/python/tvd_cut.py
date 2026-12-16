@@ -75,9 +75,20 @@ def parse_args():
                    help='clusters.tsv-shaped output.')
     p.add_argument('--out-nodes', dest='out_nodes', default=None,
                    help='Optional: one row per stopped node, with the reason.')
-    p.add_argument('--threshold', type=float, required=True,
+    p.add_argument('--threshold', type=float, default=None,
                    help='Minimum TVD between the closest pair of a node\'s '
-                        'children for the descent to continue.')
+                        'children for the descent to continue. Give this or '
+                        '--min-z, not both.')
+    p.add_argument('--min-z', dest='min_z', type=float, default=None,
+                   help='Descend instead while split_z is at least this, where '
+                        'split_z is split_tvd_min in units of the node\'s own '
+                        'permutation null (tvd_tree.py --permute). Scale-aware: a '
+                        'raw threshold cannot tell a real small split from a noisy '
+                        'one, since both land in the same range, while the null '
+                        'rescales every node by the floor measured at its own '
+                        'size. Read it as an effect size, not a test; see '
+                        'tvd_tree.py on why a p-value here would be '
+                        'anti-conservative.')
     p.add_argument('--min-size', type=int, default=2,
                    help='A node holding fewer than this many members is not '
                         'split. Default 2: splitting a pair makes two '
@@ -122,16 +133,22 @@ def main():
 
     print('__ reading the per-node TVD table __')
     tv = pd.read_table(args.tvd_tree)
-    need = {'cluster_id', 'n_children', 'split_tvd_min'}
+    if (args.threshold is None) == (args.min_z is None):
+        raise ValueError('give exactly one of --threshold and --min-z')
+    stat = 'split_tvd_min' if args.threshold is not None else 'split_z'
+    cutoff = args.threshold if args.threshold is not None else args.min_z
+    need = {'cluster_id', 'n_children', stat}
     missing = need - set(tv.columns)
     if missing:
         raise ValueError(
             f'tvd-tree table is missing {sorted(missing)}. A table with '
             f'child1/child2/merge_tvd columns is the superseded binary form: '
-            f'regenerate it with the current tvd_tree.py.')
+            f'regenerate it with the current tvd_tree.py. A table without '
+            f'split_z was written without --permute: rerun tvd_tree.py with it '
+            f'to use --min-z.')
     # split_tvd_min, not the capped split_tvd_min_mono: see the module docstring
     # for why the two cannot give different cuts.
-    height = dict(zip(tv['cluster_id'].astype(str), tv['split_tvd_min']))
+    height = dict(zip(tv['cluster_id'].astype(str), tv[stat]))
     # NOT tv['cluster_label']: that label repeats across depths (two nodes at
     # different depths share one label), and make_agg_panel_from_clusters.py
     # uses cluster_label as pop_id, so repeated labels would silently merge
@@ -168,7 +185,7 @@ def main():
              sorted({n for n in nodes if parent_id(n) not in nodes}))
     if args.root and args.root not in nodes:
         raise ValueError(f'--root {args.root} is not a node of this tree')
-    print(f'__ descending from {roots} at threshold {args.threshold} '
+    print(f'__ descending from {roots} on {stat} >= {cutoff} '
           f'(min size {args.min_size}) __')
 
     # --- the descent -----------------------------------------------------------
@@ -186,8 +203,8 @@ def main():
                       f'({min(n_mem[c] for c in ch)} < {args.min_child_size})')
         elif not np.isfinite(h):
             reason = 'no split height (node absent from the TVD table)'
-        elif h < args.threshold:
-            reason = f'children not separable ({h:.4f} < {args.threshold})'
+        elif h < cutoff:
+            reason = f'children not separable ({stat} {h:.4f} < {cutoff})'
         else:
             # dynamicTreeCut leaves individuals at internal nodes. Descending
             # past such a node would drop them, so they become a `.self`
