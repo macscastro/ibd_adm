@@ -107,6 +107,16 @@ if ENABLE_DEFAULT_PIPELINE:
             sample_file=lambda wc: CLUSTER_PANELS[wc.panel]["sample_file"],
         output:
             tsv=f"{cluster_clust_dir('{height}')}/{{panel}}.{PREFIX}.clusters.tsv",
+        wildcard_constraints:
+            # Only the panels this rule actually knows. Without this, any other
+            # rule writing a <stem>.<prefix>.clusters.tsv into the same
+            # directory -- tvd_cut_default, for one -- makes cut_tree a
+            # candidate producer of it, and the sample_file lambda above raises
+            # KeyError on the unknown stem while Snakemake builds the DAG. The
+            # DAG still resolves, by exception rather than by construction, but
+            # every such target prints a traceback. Constraining the wildcard
+            # keeps this rule from matching those paths in the first place.
+            panel="|".join(re.escape(_p) for _p in CLUSTER_PANELS) or r"(?!)",
         params:
             height=lambda wc: wc.height,
             cl_size=CLUSTER_CL_SIZE,
@@ -169,6 +179,10 @@ if ENABLE_DEFAULT_PIPELINE:
         output:
             cl=f"{cluster_clust_dir('{height}')}/{{panel}}.{PREFIX}.clusters_hierarchy.pdf",
             hm=f"{cluster_clust_dir('{height}')}/{{panel}}.{PREFIX}.clusters_heatmap.pdf",
+        wildcard_constraints:
+            # as on cut_tree: the sample_file lambda indexes CLUSTER_PANELS, so
+            # the wildcard must not admit a stem that is not in it
+            panel="|".join(re.escape(_p) for _p in CLUSTER_PANELS) or r"(?!)",
         params:
             height=lambda wc: wc.height,
         resources:
