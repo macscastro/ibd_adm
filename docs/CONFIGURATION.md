@@ -95,6 +95,38 @@ Options of `aggregation.full_cluster_pop_overrides` (per panel):
 
 The same pop_id can mean different things in different panels. For example, `unassigned` can be a deliberate catch-all of recipients in one curated panel and an ordinary, mostly `donor_recipient` terminal cluster of `cut_tree` in another.
 
+### Per-split TVD at full tree resolution
+
+`ibd_pop_tvd.tsv` (`tvd_matrix.py`) holds pairwise TVD only between the clusters of one cut height. Alongside it the default pipeline also writes, per clustering panel, a per-node table that gives a real TVD height for **every split in the tree, from the base clusters down to the leaf clusters** — computed by `tvd_tree.py`, which at each internal node takes the TVD between the IBD-sharing palettes of **every pair of that node's children** (palettes accumulate up the tree, so a node's palette is the sum of its children's). The label hierarchy is not binary: on one real panel, 84 of 105 internal nodes have three to eight children, and 890 sibling pairs exist where a binary reading would see 105. Two donor bases are produced:
+
+| Output (under `…/aggregation/tables/`) | Donors | Notes |
+| --- | --- | --- |
+| `<prefix>.ibd_pop_tvd_tree_base.tsv` | base clusters | Reuses the base-height per-sample `ibd_pop` tables (no extra aggregation). A base↔base merge height equals the matching `ibd_pop_tvd.tsv` entry exactly. |
+| `<prefix>.ibd_pop_tvd_tree_leaf.tsv` | leaf clusters | Uses a leaf-resolution aggregation (`make_leaf_agg_panel` → `aggregate_ibd_leaf`, `pop_id` = leaf `cluster_label`) for finer sub-base differences. |
+
+`tvd_tree.py` writes two tables. The per-node table (`--out`) has one row per node: `cluster_id, cluster_label, parent_cluster_id, cluster_parent_label, cluster_depth, n_members, n_children, n_child_pairs, split_tvd_min, split_tvd_max, split_tvd_mean, split_tvd_min_mono`. The all-pairs table (`--out-pairs`, written to `…_pairs.tsv`) has one row per (node, childA, childB): `cluster_id, cluster_label, cluster_depth, child_a, child_b, child_a_label, child_b_label, n_members_a, n_members_b, split_tvd`. This is the table to read when asking whether two particular sibling clusters are distinguishable.
+
+`split_tvd_min` is the closest pair of children — the statistic a stopping rule wants, since a node is only separable if *all* its children are. The `_min/_max/_mean` columns are empty for terminal (leaf-cluster) nodes, whose children are individuals rather than cluster nodes. TVD heights are badly non-monotone with the topology (on that same panel, 75 of 105 internal nodes sit above their parent), so `split_tvd_min_mono` is the height made monotone down the tree (each node capped at its parent, i.e. the running minimum from the root) for direct use as a dendrogram height. That capped height is for plotting only: it cannot change the cut below, because a node is tested only after the descent has passed every ancestor above it, so the running minimum is below the threshold exactly when the raw height is. Join on `cluster_id` for the raw values (`cluster_label` repeats across depths — do not use it as a key).
+
+The tree topology is read from the `cut_height == -1` rows of the panel's `clusters.tsv`; node membership is by sample, so the `pop_id1` column of the `ibd_pop` tables is unused.
+
+### TVD-cut clusters (the descent stopping rule)
+
+The tables above *measure* every split; they do not change which clusters exist. `tvd_cut.py` turns them into a cut: it descends from the root and stops where a node's children stop being separable, writing a `clusters.tsv`-shaped table that the rest of the pipeline consumes unchanged (`make_tvd_cut_agg_panel` turns it into an ordinary aggregation panel, and PCA and the mixture models follow from there).
+
+A node is split only if it has at least two cluster-node children, holds at least `min_size` members, and its closest pair of children is at least `threshold` apart. Otherwise the descent stops and the node becomes a cluster. Individuals that `dynamicTreeCut` leaves sitting *at* an internal node become a `<cluster_id>.self` cluster, so no sample is dropped when the descent passes through.
+
+Why a stopping rule rather than collapsing final clusters on TVD: collapsing merges donors, which changes the palettes the TVD was measured from, so the result depends on the order of the merges and single linkage runs away (on one panel it merged 22 clusters and 192 individuals into one). The descent never merges anything — it only chooses how deep to go on a fixed donor basis.
+
+| key | default | type / allowed | controls |
+|-----|---------|----------------|----------|
+| `aggregation.tvd_cut.thresholds` | `[]` (off) | number list | TVD thresholds to cut at; one output set per value. Empty disables the stage. |
+| `aggregation.tvd_cut.donors` | `base` | `base` \| `leaf` | Which per-split table to descend on. |
+| `aggregation.tvd_cut.min_size` | `2` | int | A node holding fewer members is not split (splitting a pair makes two singletons, which have no palette of their own). |
+| `aggregation.tvd_cut.min_child_size` | `1` (off) | int | Refuse a split that would create a child below this. Note the side effect: one small child then blocks its large siblings too, which at a node of eight children is rarely wanted. Prefer filtering sources by size at model time. |
+
+Outputs per height and threshold: `…/clustering/tvdcut<threshold>.<prefix>.clusters.tsv` (the assignment, with `cut_height` set to `tvdcut<threshold>`), `…/clustering/tvdcut<threshold>.<prefix>.stop_nodes.tsv` (one row per cluster with the reason the descent stopped there — read this when asking why a cluster exists), and `…/aggregation/panels/tvdcut<threshold>.tsv` (the aggregation panel). `cluster_label` is set to the `cluster_id`, since the panel builder uses `cluster_label` as `pop_id` and the tree table's label repeats across depths.
+
 ### Colour-map knobs
 
 Used by `make_color_map_mds.R` (`default_color_map` rule) to derive a
