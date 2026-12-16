@@ -123,11 +123,11 @@ if TVD_CUT_DONORS not in ("base", "leaf"):
 AGG_TVD_CUT_OUTPUTS = []
 if ENABLE_DEFAULT_PIPELINE and TVD_CUT_THRESHOLDS:
     AGG_TVD_CUT_OUTPUTS += [
-        f"{cluster_clust_dir(_height)}/tvdcut{_t}.{PREFIX}.clusters.tsv"
+        f"{cluster_clust_dir(_height)}/tvdcut{TVD_CUT_DONORS}{_t}.{PREFIX}.clusters.tsv"
         for _height in CLUSTER_HEIGHTS
         for _t in TVD_CUT_THRESHOLDS
     ] + [
-        f"{cluster_agg_dir(_height)}/panels/tvdcut{_t}.tsv"
+        f"{cluster_agg_dir(_height)}/panels/tvdcut{TVD_CUT_DONORS}{_t}.tsv"
         for _height in CLUSTER_HEIGHTS
         for _t in TVD_CUT_THRESHOLDS
     ]
@@ -427,14 +427,19 @@ if ENABLE_DEFAULT_PIPELINE and TVD_CUT_THRESHOLDS:
             clusters=(
                 f"{cluster_clust_dir('{height}')}/{CLUSTER_DEFAULT_PANEL}.{PREFIX}.clusters.tsv"
             ),
+            # the donor basis comes from the wildcard, so both bases can be
+            # built side by side and compared on the same thresholds
             tvd=(
                 f"{cluster_agg_dir('{height}')}/tables/{PREFIX}"
-                f".ibd_pop_tvd_tree_{TVD_CUT_DONORS}.tsv"
+                f".ibd_pop_tvd_tree_{{donors}}.tsv"
             ),
         output:
-            clusters=f"{cluster_clust_dir('{height}')}/tvdcut{{threshold}}.{PREFIX}.clusters.tsv",
-            nodes=f"{cluster_clust_dir('{height}')}/tvdcut{{threshold}}.{PREFIX}.stop_nodes.tsv",
+            clusters=(f"{cluster_clust_dir('{height}')}/tvdcut{{donors}}{{threshold}}"
+                      f".{PREFIX}.clusters.tsv"),
+            nodes=(f"{cluster_clust_dir('{height}')}/tvdcut{{donors}}{{threshold}}"
+                   f".{PREFIX}.stop_nodes.tsv"),
         wildcard_constraints:
+            donors=r"base|leaf",
             threshold=r"[0-9]+(\.[0-9]+)?",
         priority:
             74
@@ -447,20 +452,22 @@ if ENABLE_DEFAULT_PIPELINE and TVD_CUT_THRESHOLDS:
                 --threshold {wildcards.threshold} \
                 --min-size {TVD_CUT_MIN_SIZE} \
                 --min-child-size {TVD_CUT_MIN_CHILD_SIZE} \
-                --tag tvdcut{wildcards.threshold}
+                --tag tvdcut{wildcards.donors}{wildcards.threshold}
             """
 
     rule make_tvd_cut_agg_panel:
         input:
-            clusters=f"{cluster_clust_dir('{height}')}/tvdcut{{threshold}}.{PREFIX}.clusters.tsv"
+            clusters=(f"{cluster_clust_dir('{height}')}/tvdcut{{donors}}{{threshold}}"
+                      f".{PREFIX}.clusters.tsv")
         output:
-            panel=f"{cluster_agg_dir('{height}')}/panels/tvdcut{{threshold}}.tsv"
+            panel=f"{cluster_agg_dir('{height}')}/panels/tvdcut{{donors}}{{threshold}}.tsv"
         wildcard_constraints:
+            donors=r"base|leaf",
             threshold=r"[0-9]+(\.[0-9]+)?",
         shell:
             """
             mkdir -p $(dirname {output.panel})
             python3 workflow/scripts/python/make_agg_panel_from_clusters.py \
-                --clusters {input.clusters} --height tvdcut{wildcards.threshold} \
+                --clusters {input.clusters} --height tvdcut{wildcards.donors}{wildcards.threshold} \
                 --out {output.panel}
             """

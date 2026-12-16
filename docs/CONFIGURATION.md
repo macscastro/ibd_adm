@@ -121,11 +121,11 @@ Why a stopping rule rather than collapsing final clusters on TVD: collapsing mer
 | key | default | type / allowed | controls |
 |-----|---------|----------------|----------|
 | `aggregation.tvd_cut.thresholds` | `[]` (off) | number list | TVD thresholds to cut at; one output set per value. Empty disables the stage. |
-| `aggregation.tvd_cut.donors` | `base` | `base` \| `leaf` | Which per-split table to descend on. |
+| `aggregation.tvd_cut.donors` | `base` | `base` \| `leaf` | Which per-split table to descend on. It also appears in the output names, so both bases can be built side by side and compared on the same thresholds: name a `tvdcutleaf<threshold>` target explicitly and it is built whatever this is set to. `base` is far cheaper (it reuses the base-height `ibd_pop` tables); `leaf` needs the 22-chromosome leaf aggregation, and gives much finer palettes — on a panel whose base donor set is small, TVD saturates low and most splits look inseparable, which `leaf` is the way to test. |
 | `aggregation.tvd_cut.min_size` | `2` | int | A node holding fewer members is not split (splitting a pair makes two singletons, which have no palette of their own). |
 | `aggregation.tvd_cut.min_child_size` | `1` (off) | int | Refuse a split that would create a child below this. Note the side effect: one small child then blocks its large siblings too, which at a node of eight children is rarely wanted. Prefer filtering sources by size at model time. |
 
-Outputs per height and threshold: `…/clustering/tvdcut<threshold>.<prefix>.clusters.tsv` (the assignment, with `cut_height` set to `tvdcut<threshold>`), `…/clustering/tvdcut<threshold>.<prefix>.stop_nodes.tsv` (one row per cluster with the reason the descent stopped there — read this when asking why a cluster exists), and `…/aggregation/panels/tvdcut<threshold>.tsv` (the aggregation panel). `cluster_label` is set to the `cluster_id`, since the panel builder uses `cluster_label` as `pop_id` and the tree table's label repeats across depths.
+Outputs per height, donor basis and threshold: `…/clustering/tvdcut<donors><threshold>.<prefix>.clusters.tsv` (the assignment, with `cut_height` set to `tvdcut<donors><threshold>`), `…/clustering/tvdcut<donors><threshold>.<prefix>.stop_nodes.tsv` (one row per cluster with the reason the descent stopped there — read this when asking why a cluster exists), and `…/aggregation/panels/tvdcut<donors><threshold>.tsv` (the aggregation panel). `cluster_label` is set to the `cluster_id`, since the panel builder uses `cluster_label` as `pop_id` and the tree table's label repeats across depths.
 
 ### Colour-map knobs
 
