@@ -44,8 +44,8 @@ Inputs
 A node's palette is the sum of its member samples' IBD to each donor population,
 normalised to a distribution; because a node's members are the union of its
 children's members, palettes are accumulated up the tree (parent = sum of
-children) rather than re-summed per node. ``merge_tvd`` of an internal node is
-0.5 * sum_d |p_child1(d) - p_child2(d)|.
+children) rather than re-summed per node. The TVD between two children a and
+b is 0.5 * sum_d |p_a(d) - p_b(d)|.
 
 Output
 ------
