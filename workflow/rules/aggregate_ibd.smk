@@ -94,12 +94,42 @@ if CUSTOM_PANELS_WITH_COLOR:
 # existing stage is changed.
 AGG_TVD_TREE_OUTPUTS = []
 if ENABLE_DEFAULT_PIPELINE:
-    AGG_TVD_TREE_OUTPUTS += [
-        f"{cluster_agg_dir(_height)}/tables/{PREFIX}.ibd_pop_tvd_tree_base.tsv"
+    for _base in ("base", "leaf"):
+        AGG_TVD_TREE_OUTPUTS += [
+            f"{cluster_agg_dir(_height)}/tables/{PREFIX}.ibd_pop_tvd_tree_{_base}.tsv"
+            for _height in CLUSTER_HEIGHTS
+        ] + [
+            f"{cluster_agg_dir(_height)}/tables/{PREFIX}.ibd_pop_tvd_tree_{_base}_pairs.tsv"
+            for _height in CLUSTER_HEIGHTS
+        ]
+
+
+# --- TVD-cut clusters: the descent stopping rule --------------------------
+# Measuring every split is only half of it. These settings turn the splits into
+# a *cut*: the descent from the root stops where a node's children stop being
+# separable, so the clusters that exist downstream change. Off by default --
+# set aggregation.tvd_cut.thresholds to switch it on.
+def tvd_cut_cfg(key, default):
+    return config.get("aggregation", {}).get("tvd_cut", {}).get(key, default)
+
+TVD_CUT_THRESHOLDS = [f"{float(_t):g}" for _t in tvd_cut_cfg("thresholds", [])]
+TVD_CUT_MIN_SIZE = int(tvd_cut_cfg("min_size", 2))
+TVD_CUT_MIN_CHILD_SIZE = int(tvd_cut_cfg("min_child_size", 1))
+TVD_CUT_DONORS = str(tvd_cut_cfg("donors", "base"))
+if TVD_CUT_DONORS not in ("base", "leaf"):
+    raise ValueError("aggregation.tvd_cut.donors must be 'base' or 'leaf', "
+                     f"got {TVD_CUT_DONORS!r}")
+
+AGG_TVD_CUT_OUTPUTS = []
+if ENABLE_DEFAULT_PIPELINE and TVD_CUT_THRESHOLDS:
+    AGG_TVD_CUT_OUTPUTS += [
+        f"{cluster_clust_dir(_height)}/tvdcut{_t}.{PREFIX}.clusters.tsv"
         for _height in CLUSTER_HEIGHTS
+        for _t in TVD_CUT_THRESHOLDS
     ] + [
-        f"{cluster_agg_dir(_height)}/tables/{PREFIX}.ibd_pop_tvd_tree_leaf.tsv"
+        f"{cluster_agg_dir(_height)}/panels/tvdcut{_t}.tsv"
         for _height in CLUSTER_HEIGHTS
+        for _t in TVD_CUT_THRESHOLDS
     ]
 
 AGG_OUTPUTS = (
@@ -109,6 +139,7 @@ AGG_OUTPUTS = (
     + DEFAULT_COLOR_MAPS
     + DEFAULT_TVD_PLOTS
     + AGG_TVD_TREE_OUTPUTS
+    + AGG_TVD_CUT_OUTPUTS
 )
 
 
@@ -346,12 +377,14 @@ if ENABLE_DEFAULT_PIPELINE:
             ),
         output:
             tsv=f"{cluster_agg_dir('{height}')}/tables/{PREFIX}.ibd_pop_tvd_tree_base.tsv",
+            pairs=f"{cluster_agg_dir('{height}')}/tables/{PREFIX}.ibd_pop_tvd_tree_base_pairs.tsv",
         priority:
             75
         shell:
             """
             mkdir -p $(dirname {output.tsv})
-            python3 workflow/scripts/python/tvd_tree.py -c {input.clusters} -o {output.tsv} {input.ibd_files}
+            python3 workflow/scripts/python/tvd_tree.py -c {input.clusters} -o {output.tsv} \
+                --out-pairs {output.pairs} {input.ibd_files}
             """
 
     # leaf-donor per-merge TVD: use the leaf-resolution aggregation
@@ -367,10 +400,67 @@ if ENABLE_DEFAULT_PIPELINE:
             ),
         output:
             tsv=f"{cluster_agg_dir('{height}')}/tables/{PREFIX}.ibd_pop_tvd_tree_leaf.tsv",
+            pairs=f"{cluster_agg_dir('{height}')}/tables/{PREFIX}.ibd_pop_tvd_tree_leaf_pairs.tsv",
         priority:
             75
         shell:
             """
             mkdir -p $(dirname {output.tsv})
-            python3 workflow/scripts/python/tvd_tree.py -c {input.clusters} -o {output.tsv} {input.ibd_files}
+            python3 workflow/scripts/python/tvd_tree.py -c {input.clusters} -o {output.tsv} \
+                --out-pairs {output.pairs} {input.ibd_files}
+            """
+
+
+# ---------------------------------------------------------------------------
+# TVD-cut clusters (the descent stopping rule)
+#
+# The rules above measure every split; these two turn the measurements into a
+# cut. tvd_cut.py descends from the root and stops where a node's children stop
+# being separable, writing a clusters.tsv-shaped table, so the rest of the
+# pipeline consumes it unchanged: the panel below is an ordinary aggregation
+# panel, and PCA, the mixture models and everything downstream follow from it.
+# Switched on by aggregation.tvd_cut.thresholds; see docs/CONFIGURATION.md.
+if ENABLE_DEFAULT_PIPELINE and TVD_CUT_THRESHOLDS:
+
+    rule tvd_cut_default:
+        input:
+            clusters=(
+                f"{cluster_clust_dir('{height}')}/{CLUSTER_DEFAULT_PANEL}.{PREFIX}.clusters.tsv"
+            ),
+            tvd=(
+                f"{cluster_agg_dir('{height}')}/tables/{PREFIX}"
+                f".ibd_pop_tvd_tree_{TVD_CUT_DONORS}.tsv"
+            ),
+        output:
+            clusters=f"{cluster_clust_dir('{height}')}/tvdcut{{threshold}}.{PREFIX}.clusters.tsv",
+            nodes=f"{cluster_clust_dir('{height}')}/tvdcut{{threshold}}.{PREFIX}.stop_nodes.tsv",
+        wildcard_constraints:
+            threshold=r"[0-9]+(\.[0-9]+)?",
+        priority:
+            74
+        shell:
+            """
+            mkdir -p $(dirname {output.clusters})
+            python3 workflow/scripts/python/tvd_cut.py \
+                --clusters {input.clusters} --tvd-tree {input.tvd} \
+                --out {output.clusters} --out-nodes {output.nodes} \
+                --threshold {wildcards.threshold} \
+                --min-size {TVD_CUT_MIN_SIZE} \
+                --min-child-size {TVD_CUT_MIN_CHILD_SIZE} \
+                --tag tvdcut{wildcards.threshold}
+            """
+
+    rule make_tvd_cut_agg_panel:
+        input:
+            clusters=f"{cluster_clust_dir('{height}')}/tvdcut{{threshold}}.{PREFIX}.clusters.tsv"
+        output:
+            panel=f"{cluster_agg_dir('{height}')}/panels/tvdcut{{threshold}}.tsv"
+        wildcard_constraints:
+            threshold=r"[0-9]+(\.[0-9]+)?",
+        shell:
+            """
+            mkdir -p $(dirname {output.panel})
+            python3 workflow/scripts/python/make_agg_panel_from_clusters.py \
+                --clusters {input.clusters} --height tvdcut{wildcards.threshold} \
+                --out {output.panel}
             """

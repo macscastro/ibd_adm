@@ -14,13 +14,20 @@
 #  You should have received a copy of the GNU General Public License
 #  along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-"""Per-merge TVD at full tree resolution (base -> leaf).
+"""Per-split TVD at full tree resolution (base -> leaf), over all children.
 
 The pairwise ``ibd_pop_tvd.tsv`` matrix (tvd_matrix.py) is computed only between
 the clusters of one cut height. This script instead walks the *whole* clustering
-tree and, at every internal node, computes the IBD-sharing palettes of the node's
-two merging children and the total variation distance between them, giving a real
-merge height for every split from the base clusters down to the leaf clusters.
+tree and, at every internal node, computes the IBD-sharing palette of each child
+and the total variation distance between *every pair* of them, giving a real
+split height for every split from the base clusters down to the leaf clusters.
+
+The label hierarchy is not binary: a node routinely has three to eight children,
+so one binary merge height per node both discards most of the comparisons that
+exist and has to pick an arbitrary pair. Every child pair is reported instead,
+and the per-node table summarises them (min, max, mean). The minimum is the
+statistic a stopping rule wants: a node's children are all separable only if the
+closest pair of them is.
 
 Inputs
 ------
@@ -42,14 +49,27 @@ children) rather than re-summed per node. ``merge_tvd`` of an internal node is
 
 Output
 ------
-One row per tree node:
+``--out``, one row per tree node:
 ``cluster_id, cluster_label, parent_cluster_id, cluster_parent_label,
-cluster_depth, n_members, n_children, child1, child2, merge_tvd, merge_tvd_mono``.
-``merge_tvd`` is NA for terminal (leaf-cluster) nodes, whose children are
-individuals rather than cluster nodes. ``merge_tvd_mono`` is the raw height made
-monotone down the tree (a node is capped at its parent's height, i.e. the running
-minimum from the root), so it never increases toward the leaves and can be plotted
-as a dendrogram height directly; join on ``cluster_id`` to use the raw values.
+cluster_depth, n_members, n_children, n_child_pairs, split_tvd_min,
+split_tvd_max, split_tvd_mean, split_tvd_min_mono``. The three statistics are
+over the node's C(n_children, 2) child pairs and are NA for terminal
+(leaf-cluster) nodes, whose children are individuals rather than cluster nodes.
+``split_tvd_min_mono`` is ``split_tvd_min`` made monotone down the tree (a node
+capped at its parent, i.e. the running minimum from the root), so it never
+increases toward the leaves and can be plotted as a dendrogram height directly;
+join on ``cluster_id`` to use the raw values.
+
+``--out-pairs`` (optional), one row per child pair:
+``cluster_id, cluster_label, cluster_depth, child_a, child_b, child_a_label,
+child_b_label, n_members_a, n_members_b, split_tvd``. This is the all-pairs
+matrix, in long form, for use as a source filter at model time: two clusters
+whose palettes are closer than the threshold should not both be offered to a
+mixture model.
+
+Heights need not be monotone with the topology, so a plain "descend while
+split_tvd > t" rule can meet a node whose child sits higher. ``tvd_cut.py``
+takes an explicit policy for that; see its ``--monotone``.
 """
 import argparse
 
@@ -64,7 +84,11 @@ def parse_args():
                    help='Per-chromosome ibd_pop.tsv(.gz) tables (aggregate_ibd.py).')
     p.add_argument('-c', '--clusters', dest='clusters', required=True,
                    help='clusters.tsv from cluster_cut.R.')
-    p.add_argument('-o', '--out', dest='out_file', required=True)
+    p.add_argument('-o', '--out', dest='out_file', required=True,
+                   help='Per-node table: one row per tree node.')
+    p.add_argument('--out-pairs', dest='out_pairs', default=None,
+                   help='Optional long table: one row per (node, childA, childB) '
+                        'pair. This is the all-pairs matrix a source filter uses.')
     return p.parse_args()
 
 
@@ -184,18 +208,34 @@ def main():
         tot = raw[n].sum()
         return raw[n] / tot if tot > 0 else raw[n]
 
-    # --- per-merge TVD ---------------------------------------------------------
+    # --- per-split TVD over every child pair -----------------------------------
+    # The label hierarchy is not binary, so a node contributes C(k, 2) heights,
+    # not one. Palettes are computed once per child and reused across its pairs.
     rows = []
+    pair_rows = []
+    n_pairs_total = 0
     for n in nodes:
         ch = children[n]
-        merge_tvd = np.nan
-        c1 = c2 = None
-        if len(ch) >= 2:
-            if len(ch) > 2:
-                print(f'__ WARNING: node {n} has {len(ch)} children (expected binary); '
-                      f'using the first two __')
-            c1, c2 = ch[0], ch[1]
-            merge_tvd = 0.5 * np.abs(palette(c1) - palette(c2)).sum()
+        pal = {c: palette(c) for c in ch}
+        tvds = []
+        for i in range(len(ch)):
+            for j in range(i + 1, len(ch)):
+                a, b = ch[i], ch[j]
+                t = 0.5 * np.abs(pal[a] - pal[b]).sum()
+                tvds.append(t)
+                pair_rows.append({
+                    'cluster_id': n,
+                    'cluster_label': cluster_label_from_id(n),
+                    'cluster_depth': depth_of[n],
+                    'child_a': a,
+                    'child_b': b,
+                    'child_a_label': cluster_label_from_id(a),
+                    'child_b_label': cluster_label_from_id(b),
+                    'n_members_a': n_mem[a],
+                    'n_members_b': n_mem[b],
+                    'split_tvd': t,
+                })
+        n_pairs_total += len(tvds)
         rows.append({
             'cluster_id': n,
             'cluster_label': cluster_label_from_id(n),
@@ -205,15 +245,16 @@ def main():
             'cluster_depth': depth_of[n],
             'n_members': n_mem[n],
             'n_children': len(ch),
-            'child1': cluster_label_from_id(c1) if c1 else None,
-            'child2': cluster_label_from_id(c2) if c2 else None,
-            'merge_tvd': merge_tvd,
+            'n_child_pairs': len(tvds),
+            'split_tvd_min': min(tvds) if tvds else np.nan,
+            'split_tvd_max': max(tvds) if tvds else np.nan,
+            'split_tvd_mean': float(np.mean(tvds)) if tvds else np.nan,
         })
 
     out = pd.DataFrame(rows).sort_values(['cluster_depth', 'cluster_id']).reset_index(drop=True)
 
     # --- monotone height: running minimum from the root down -------------------
-    tvd_by_id = dict(zip(out['cluster_id'], out['merge_tvd']))
+    tvd_by_id = dict(zip(out['cluster_id'], out['split_tvd_min']))
     mono = {}
     for n in sorted(nodes, key=lambda n: depth_of[n]):          # root -> leaves
         t = tvd_by_id.get(n, np.nan)
@@ -224,12 +265,21 @@ def main():
             mono[n] = np.nan
         else:
             mono[n] = min(t, mono[p])
-    out['merge_tvd_mono'] = out['cluster_id'].map(mono)
+    out['split_tvd_min_mono'] = out['cluster_id'].map(mono)
 
     print('__ writing output __')
     out.to_csv(args.out_file, sep='\t', index=False)
-    print(f'__ done! {len(out)} nodes, '
-          f'{out["merge_tvd"].notna().sum()} with a merge height __')
+    if args.out_pairs:
+        pairs = (pd.DataFrame(pair_rows)
+                 .sort_values(['cluster_depth', 'cluster_id', 'child_a', 'child_b'])
+                 .reset_index(drop=True))
+        pairs.to_csv(args.out_pairs, sep='\t', index=False)
+        print(f'__ {len(pairs)} child pairs written __')
+    n_split = int(out['split_tvd_min'].notna().sum())
+    n_multi = int((out['n_children'] > 2).sum())
+    print(f'__ done! {len(out)} nodes, {n_split} with a split height, '
+          f'{n_pairs_total} child pairs ({n_multi} nodes have more than two '
+          f'children; every pair of them is reported) __')
 
 
 if __name__ == '__main__':
