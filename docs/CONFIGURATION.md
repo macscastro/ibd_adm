@@ -135,7 +135,10 @@ Why a stopping rule rather than collapsing final clusters on TVD: collapsing mer
 
 | key | default | type / allowed | controls |
 |-----|---------|----------------|----------|
+| `aggregation.tvd_tree.permute` | `0` (off) | int | Reshuffles per node for the null scale. Adds `null_mean`, `null_sd`, `null_p95` and `split_z` to the per-node table. 200 is usually enough; 482 nodes took 1.4 s. Required by `tvd_cut.min_z`. |
+| `aggregation.tvd_tree.permute_seed` | `0` | int | Seed for the reshuffles, so runs reproduce. |
 | `aggregation.tvd_cut.thresholds` | `[]` (off) | number list | TVD thresholds to cut at; one output set per value. Empty disables the stage. |
+| `aggregation.tvd_cut.min_z` | `[]` (off) | number list | Cut on `split_z` instead of a raw TVD, one output set per value, tagged `z` in the name (`tvdcutbasez3`) so both kinds coexist. Refused unless `tvd_tree.permute` is set. Prefer this: a raw threshold cannot tell a real small split from a noisy one, because both land in the same range, while the null rescales each node by the floor measured at its own size. |
 | `aggregation.tvd_cut.donors` | `base` | `base` \| `leaf` | Which per-split table to descend on. It also appears in the output names, so both bases can be built side by side and compared on the same thresholds: name a `tvdcutleaf<threshold>` target explicitly and it is built whatever this is set to. `base` is far cheaper (it reuses the base-height `ibd_pop` tables); `leaf` needs the 22-chromosome leaf aggregation, and gives much finer palettes — on a panel whose base donor set is small, TVD saturates low and most splits look inseparable, which `leaf` is the way to test. |
 | `aggregation.tvd_cut.min_size` | `2` | int | A node holding fewer members is not split (splitting a pair makes two singletons, which have no palette of their own). |
 | `aggregation.tvd_cut.min_child_size` | `1` (off) | int | Refuse a split that would create a child below this. Note the side effect: one small child then blocks its large siblings too, which at a node of eight children is rarely wanted. Prefer filtering sources by size at model time. |

@@ -112,7 +112,24 @@ if ENABLE_DEFAULT_PIPELINE:
 def tvd_cut_cfg(key, default):
     return config.get("aggregation", {}).get("tvd_cut", {}).get(key, default)
 
+# The per-node permutation null lives on tvd_tree, not tvd_cut: the tree table
+# is built whether or not the cut stage runs.
+def tvd_tree_cfg(key, default):
+    return config.get("aggregation", {}).get("tvd_tree", {}).get(key, default)
+
+TVD_TREE_PERMUTE = int(tvd_tree_cfg("permute", 0))
+TVD_TREE_PERMUTE_SEED = int(tvd_tree_cfg("permute_seed", 0))
+TVD_PERMUTE_ARG = (f"--permute {TVD_TREE_PERMUTE} "
+                   f"--permute-seed {TVD_TREE_PERMUTE_SEED}"
+                   if TVD_TREE_PERMUTE > 0 else "")
+
 TVD_CUT_THRESHOLDS = [f"{float(_t):g}" for _t in tvd_cut_cfg("thresholds", [])]
+# min_z values descend on split_z instead; they need tvd_tree.permute set, and
+# they are tagged "z" in the output names so both kinds can coexist.
+TVD_CUT_MIN_Z = [f"{float(_z):g}" for _z in tvd_cut_cfg("min_z", [])]
+if TVD_CUT_MIN_Z and TVD_TREE_PERMUTE <= 0:
+    raise ValueError("aggregation.tvd_cut.min_z needs aggregation.tvd_tree.permute "
+                     "> 0: split_z only exists when the null has been computed")
 TVD_CUT_MIN_SIZE = int(tvd_cut_cfg("min_size", 2))
 TVD_CUT_MIN_CHILD_SIZE = int(tvd_cut_cfg("min_child_size", 1))
 TVD_CUT_DONORS = str(tvd_cut_cfg("donors", "base"))
@@ -121,15 +138,15 @@ if TVD_CUT_DONORS not in ("base", "leaf"):
                      f"got {TVD_CUT_DONORS!r}")
 
 AGG_TVD_CUT_OUTPUTS = []
-if ENABLE_DEFAULT_PIPELINE and TVD_CUT_THRESHOLDS:
+if ENABLE_DEFAULT_PIPELINE and (TVD_CUT_THRESHOLDS or TVD_CUT_MIN_Z):
+    _stems = ([f"{TVD_CUT_DONORS}{_t}" for _t in TVD_CUT_THRESHOLDS]
+              + [f"{TVD_CUT_DONORS}z{_z}" for _z in TVD_CUT_MIN_Z])
     AGG_TVD_CUT_OUTPUTS += [
-        f"{cluster_clust_dir(_height)}/tvdcut{TVD_CUT_DONORS}{_t}.{PREFIX}.clusters.tsv"
-        for _height in CLUSTER_HEIGHTS
-        for _t in TVD_CUT_THRESHOLDS
+        f"{cluster_clust_dir(_height)}/tvdcut{_s}.{PREFIX}.clusters.tsv"
+        for _height in CLUSTER_HEIGHTS for _s in _stems
     ] + [
-        f"{cluster_agg_dir(_height)}/panels/tvdcut{TVD_CUT_DONORS}{_t}.tsv"
-        for _height in CLUSTER_HEIGHTS
-        for _t in TVD_CUT_THRESHOLDS
+        f"{cluster_agg_dir(_height)}/panels/tvdcut{_s}.tsv"
+        for _height in CLUSTER_HEIGHTS for _s in _stems
     ]
 
 AGG_OUTPUTS = (
@@ -384,7 +401,7 @@ if ENABLE_DEFAULT_PIPELINE:
             """
             mkdir -p $(dirname {output.tsv})
             python3 workflow/scripts/python/tvd_tree.py -c {input.clusters} -o {output.tsv} \
-                --out-pairs {output.pairs} {input.ibd_files}
+                --out-pairs {output.pairs} {TVD_PERMUTE_ARG} {input.ibd_files}
             """
 
     # leaf-donor per-merge TVD: use the leaf-resolution aggregation
@@ -407,7 +424,7 @@ if ENABLE_DEFAULT_PIPELINE:
             """
             mkdir -p $(dirname {output.tsv})
             python3 workflow/scripts/python/tvd_tree.py -c {input.clusters} -o {output.tsv} \
-                --out-pairs {output.pairs} {input.ibd_files}
+                --out-pairs {output.pairs} {TVD_PERMUTE_ARG} {input.ibd_files}
             """
 
 
@@ -420,7 +437,7 @@ if ENABLE_DEFAULT_PIPELINE:
 # pipeline consumes it unchanged: the panel below is an ordinary aggregation
 # panel, and PCA, the mixture models and everything downstream follow from it.
 # Switched on by aggregation.tvd_cut.thresholds; see docs/CONFIGURATION.md.
-if ENABLE_DEFAULT_PIPELINE and TVD_CUT_THRESHOLDS:
+if ENABLE_DEFAULT_PIPELINE and (TVD_CUT_THRESHOLDS or TVD_CUT_MIN_Z):
 
     rule tvd_cut_default:
         input:
@@ -434,13 +451,16 @@ if ENABLE_DEFAULT_PIPELINE and TVD_CUT_THRESHOLDS:
                 f".ibd_pop_tvd_tree_{{donors}}.tsv"
             ),
         output:
-            clusters=(f"{cluster_clust_dir('{height}')}/tvdcut{{donors}}{{threshold}}"
+            clusters=(f"{cluster_clust_dir('{height}')}/tvdcut{{donors}}{{crit}}{{value}}"
                       f".{PREFIX}.clusters.tsv"),
-            nodes=(f"{cluster_clust_dir('{height}')}/tvdcut{{donors}}{{threshold}}"
+            nodes=(f"{cluster_clust_dir('{height}')}/tvdcut{{donors}}{{crit}}{{value}}"
                    f".{PREFIX}.stop_nodes.tsv"),
         wildcard_constraints:
             donors=r"base|leaf",
-            threshold=r"[0-9]+(\.[0-9]+)?",
+            # "" descends on the raw split_tvd_min, "z" on split_z; keeping them
+            # apart in the name lets both kinds sit in one directory
+            crit=r"z?",
+            value=r"[0-9]+(\.[0-9]+)?",
         priority:
             74
         shell:
@@ -449,25 +469,29 @@ if ENABLE_DEFAULT_PIPELINE and TVD_CUT_THRESHOLDS:
             python3 workflow/scripts/python/tvd_cut.py \
                 --clusters {input.clusters} --tvd-tree {input.tvd} \
                 --out {output.clusters} --out-nodes {output.nodes} \
-                --threshold {wildcards.threshold} \
+                $([ "{wildcards.crit}" = z ] \
+                    && echo --min-z {wildcards.value} \
+                    || echo --threshold {wildcards.value}) \
                 --min-size {TVD_CUT_MIN_SIZE} \
                 --min-child-size {TVD_CUT_MIN_CHILD_SIZE} \
-                --tag tvdcut{wildcards.donors}{wildcards.threshold}
+                --tag tvdcut{wildcards.donors}{wildcards.crit}{wildcards.value}
             """
 
     rule make_tvd_cut_agg_panel:
         input:
-            clusters=(f"{cluster_clust_dir('{height}')}/tvdcut{{donors}}{{threshold}}"
+            clusters=(f"{cluster_clust_dir('{height}')}/tvdcut{{donors}}{{crit}}{{value}}"
                       f".{PREFIX}.clusters.tsv")
         output:
-            panel=f"{cluster_agg_dir('{height}')}/panels/tvdcut{{donors}}{{threshold}}.tsv"
+            panel=f"{cluster_agg_dir('{height}')}/panels/tvdcut{{donors}}{{crit}}{{value}}.tsv"
         wildcard_constraints:
             donors=r"base|leaf",
-            threshold=r"[0-9]+(\.[0-9]+)?",
+            crit=r"z?",
+            value=r"[0-9]+(\.[0-9]+)?",
         shell:
             """
             mkdir -p $(dirname {output.panel})
             python3 workflow/scripts/python/make_agg_panel_from_clusters.py \
-                --clusters {input.clusters} --height tvdcut{wildcards.donors}{wildcards.threshold} \
+                --clusters {input.clusters} \
+                --height tvdcut{wildcards.donors}{wildcards.crit}{wildcards.value} \
                 --out {output.panel}
             """
